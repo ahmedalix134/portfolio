@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import Image from "next/image";
 import ContactForm from "./components/ContactForm";
 import DegreeNote from "./components/DegreeNote";
@@ -24,7 +25,14 @@ export default function Home() {
         <header className="hero" id="home">
           <Eyes />
           <div className="hero-text">
-            <h1>{profile.name}</h1>
+            <h1>
+              {profile.name.split(" ").map((word, i) => (
+                <Fragment key={word}>
+                  {i > 0 && " "}
+                  <span>{word}</span>
+                </Fragment>
+              ))}
+            </h1>
             <div className="hero-side">
               <p>
                 Front-end developer in Cairo. I build interfaces that look back,

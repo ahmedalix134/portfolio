@@ -24,6 +24,8 @@ uniform vec2 uGaze;
 uniform float uPupil;
 uniform vec2 uBrow;
 uniform float uShade;
+uniform float uTilt;
+uniform float uDawn;
 uniform float uFadeX;
 
 // Distance from the nose to the middle of each eye.
@@ -109,6 +111,21 @@ float height(vec2 p, float o) {
   return h;
 }
 
+// Bows the whole head about the neck. Finds the point of the upright face that
+// lands on screen position s once the head is turned down by uTilt.
+vec2 bow(vec2 s, float o) {
+  float c = cos(uTilt);
+  float k = sin(uTilt);
+  vec2 q = s;
+  for (int i = 0; i < 6; i++) {
+    float z = 0.7 * height(q, o) + 1.9 * sqrt(max(0.04, 1.0 - q.y * q.y / 20.0 - q.x * q.x / 15.0));
+    float nearer = z * c + q.y * k - z;
+    float scale = 1.0 - nearer / 9.0;
+    q = mix(q, vec2(s.x * scale, (s.y * scale + z * k) / c), 0.75);
+  }
+  return q;
+}
+
 // 1 on the engraved line, 0 between lines. w is the line's share of the gap.
 float engrave(float phase, float w) {
   float t = abs(fract(phase) - 0.5) * 2.0;
@@ -132,6 +149,8 @@ void main() {
   float side = p.x < 0.0 ? -1.0 : 1.0;
   float o = mix(uOpen.x, uOpen.y, smoothstep(-0.4, 0.4, p.x));
 
+  if (abs(uTilt) > 0.001) p = bow(p, o);
+
   // Turning the head: near surfaces slide further than far ones.
   vec2 turn = uGaze * vec2(0.13, 0.08);
   p -= turn * height(p, o);
@@ -149,6 +168,7 @@ void main() {
   float hx = height(p + vec2(s, 0.0), o) - h0;
   float hy = height(p + vec2(0.0, s), o) - h0;
   vec3 n = normalize(vec3(-hx, -hy, s * 0.62));
+  n = vec3(n.x, n.y * cos(uTilt) - n.z * sin(uTilt), n.y * sin(uTilt) + n.z * cos(uTilt));
   vec3 L = normalize(vec3(-0.42 + uGaze.x * 0.55, 0.52 + uGaze.y * 0.35, 0.72));
   float lit = pow(clamp(dot(n, L), 0.0, 1.0), 1.7);
 
@@ -269,6 +289,6 @@ void main() {
               * smoothstep(0.32, 0.18, abs(fract(cell2) - 0.5) + 0.22 * dn / max(reach2, 0.001));
   col = mix(col, GROUND * 0.45, max(max(rim, lash), lash2 * 0.85));
 
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(col * uDawn, 1.0);
 }
 `;

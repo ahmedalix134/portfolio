@@ -14,6 +14,8 @@ const UNIFORMS = [
   "uPupil",
   "uBrow",
   "uShade",
+  "uTilt",
+  "uDawn",
   "uFadeX",
 ] as const;
 
@@ -38,6 +40,21 @@ function createProgram(gl: WebGLRenderingContext) {
   }
   gl.linkProgram(program);
   return gl.getProgramParameter(program, gl.LINK_STATUS) ? program : null;
+}
+
+const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
+const smooth = (x: number) => {
+  const k = clamp01(x);
+  return k * k * k * (k * (k * 6 - 15) + 10);
+};
+
+/** The opening: the head rises out of the dark, then the words are engraved. */
+const INTRO = { words: 3000, end: 3700, bowed: 0.78 };
+
+/** Lets the hero text and the brow links appear; "now" shows them without motion. */
+function revealText(how: "play" | "now") {
+  const root = document.documentElement;
+  if (!root.dataset.awake) root.dataset.awake = how;
 }
 
 /** How closed a blink is (0 to 1), `t` ms after it started. */
@@ -68,9 +85,12 @@ export default function Eyes() {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const gl = canvas.getContext("webgl", { antialias: false, alpha: false });
-    if (!gl || !gl.getExtension("OES_standard_derivatives")) return;
-    const program = createProgram(gl);
-    if (!program) return;
+    const program =
+      gl?.getExtension("OES_standard_derivatives") && createProgram(gl);
+    if (!gl || !program) {
+      revealText("now");
+      return;
+    }
 
     gl.useProgram(program);
     gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
@@ -186,6 +206,10 @@ export default function Eyes() {
       });
     };
 
+    const pose = (tilt: number, dawn: number) => {
+      gl.uniform1f(u.uTilt, tilt);
+      gl.uniform1f(u.uDawn, dawn);
+    };
     const draw = (
       time: number,
       left: number,
@@ -202,7 +226,9 @@ export default function Eyes() {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
 
+    pose(0, 1);
     if (still) {
+      revealText("now");
       const drawStill = () => {
         const rest = { x: 0, y: 0 };
         const level = { left: 0, right: 0 };
@@ -222,7 +248,10 @@ export default function Eyes() {
     }
 
     const start = performance.now();
-    const gaze = { x: 0, y: 0 };
+    // The opening plays only at the top of the page, and any input hurries it.
+    let intro = window.scrollY > 24 ? INTRO.end : 0;
+    let introRate = 1;
+    const gaze = { x: 0, y: intro === 0 ? -0.7 : 0 };
     const target = { x: 0, y: 0 };
     let base = 0;
     let pupil = 1;
@@ -231,8 +260,8 @@ export default function Eyes() {
     const browTarget = { left: 0, right: 0 };
     let docked = window.scrollY > 24 ? 1 : 0;
     let lastInput = start;
-    let nextGlance = start + 2600;
-    let nextBlink = start + 4200;
+    let nextGlance = start + INTRO.end + 2600;
+    let nextBlink = start + INTRO.end + 1800;
     let blinkLeft = -1e6;
     let blinkRight = -1e6;
     let frame = 0;
@@ -259,6 +288,7 @@ export default function Eyes() {
     const onDown = (event: PointerEvent) => {
       const now = performance.now();
       lastInput = now;
+      introRate = 5;
       const box = canvas.getBoundingClientRect();
       const y = event.clientY - box.top;
       if (y < 0 || y > height || (event.target as Element).closest("a, button"))
@@ -269,6 +299,7 @@ export default function Eyes() {
       if (!onEye || x >= 0) blinkRight = now;
     };
     const onInput = () => {
+      introRate = 5;
       lastInput = performance.now();
     };
 
@@ -277,7 +308,7 @@ export default function Eyes() {
       const dt = Math.min(now - previous, 60);
 
       // Drop resolution rather than frames on weak GPUs.
-      if (now - start > 1500 && now - previous < 200) {
+      if (intro >= INTRO.end && now - previous < 200) {
         slowFrames = now - previous > 26 ? slowFrames + 1 : Math.max(0, slowFrames - 1);
         if (slowFrames > 40 && quality > 0.8) {
           quality = Math.max(0.8, quality * 0.75);
@@ -287,7 +318,15 @@ export default function Eyes() {
       }
       previous = now;
 
-      const age = now - start;
+      if (intro < INTRO.end) {
+        intro += dt * introRate;
+        const rise = smooth((intro - 250) / 2650);
+        const settle = 0.05 * Math.sin(Math.PI * clamp01((intro - 2550) / 1100));
+        pose(INTRO.bowed * (1 - rise) - settle, smooth((intro - 150) / 1900));
+        if (intro >= INTRO.end) pose(0, 1);
+      }
+      const opening = intro < INTRO.words;
+      if (!opening) revealText(window.scrollY > 24 ? "now" : "play");
       const idle = now - lastInput;
       const asleep = canHover && idle > SLEEP_AFTER_MS;
 
@@ -301,19 +340,20 @@ export default function Eyes() {
         nextBlink = now + (Math.random() < 0.18 ? 380 : 2600 + Math.random() * 3600);
       }
 
-      // Waking up: a crack of light, a relapse, then fully open.
+      // The eyes stay shut while the head is down, then open in two steps.
       let wake = 1;
-      if (age < 500) wake = 0;
-      else if (age < 1150) wake = 0.32;
-      else if (age < 1450) wake = 0.06;
+      if (intro < 1950) wake = 0;
+      else if (intro < 2450) wake = 0.4;
       if (asleep) wake = 0;
       const scrolled = Math.min(1, Math.max(0, window.scrollY / (height * 0.62)));
       const lids = wake * (1 - scrolled) * (1 + Math.min(0, target.y) * 0.16);
 
       const ease = (ms: number) => 1 - Math.exp(-dt / ms);
-      base += (lids - base) * ease(asleep ? 900 : 130);
-      gaze.x += (target.x - gaze.x) * ease(95);
-      gaze.y += (target.y - gaze.y) * ease(95);
+      base += (lids - base) * ease(asleep ? 900 : opening ? 210 : 130);
+      // Until the head has settled it looks straight ahead, not at the pointer.
+      const follow = ease(opening ? 420 : 95);
+      gaze.x += ((opening ? 0 : target.x) - gaze.x) * follow;
+      gaze.y += ((opening ? (intro < 1900 ? -0.7 : 0) : target.y) - gaze.y) * follow;
       pupil += (pupilTarget - pupil) * ease(240);
       brow.left += (browTarget.left - brow.left) * ease(120);
       brow.right += (browTarget.right - brow.right) * ease(120);
@@ -339,6 +379,10 @@ export default function Eyes() {
         previous = performance.now();
         frame = requestAnimationFrame(tick);
       } else {
+        // Out of view, for example on a direct link to a section: no opening.
+        intro = INTRO.end;
+        pose(0, 1);
+        revealText("now");
         docked = 1;
         placeLinks(gaze, brow, 1);
       }
