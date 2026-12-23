@@ -1,0 +1,365 @@
+"use client";
+
+import { useEffect, useRef } from "react";
+import { fragmentShader, vertexShader } from "./shader";
+
+const UNIFORMS = [
+  "uRes",
+  "uCenter",
+  "uUnit",
+  "uLine",
+  "uTime",
+  "uOpen",
+  "uGaze",
+  "uPupil",
+  "uBrow",
+  "uShade",
+  "uFadeX",
+] as const;
+
+const SLEEP_AFTER_MS = 14000;
+
+function createProgram(gl: WebGLRenderingContext) {
+  const program = gl.createProgram();
+  if (!program) return null;
+  for (const [type, source] of [
+    [gl.VERTEX_SHADER, vertexShader],
+    [gl.FRAGMENT_SHADER, fragmentShader],
+  ] as const) {
+    const shader = gl.createShader(type);
+    if (!shader) return null;
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+      console.error(gl.getShaderInfoLog(shader));
+      return null;
+    }
+    gl.attachShader(program, shader);
+  }
+  gl.linkProgram(program);
+  return gl.getProgramParameter(program, gl.LINK_STATUS) ? program : null;
+}
+
+/** How closed a blink is (0 to 1), `t` ms after it started. */
+function blinkAmount(t: number) {
+  if (t < 0 || t > 330) return 0;
+  if (t < 90) return t / 90;
+  if (t < 130) return 1;
+  const k = (t - 130) / 200;
+  return (1 - k) * (1 - k);
+}
+
+/** Height of the brow above the eye. Kept in step with browLine in shader.ts. */
+function browLine(x: number, closeUp: boolean) {
+  const d = (x - 0.25) * (closeUp ? 0.55 : 1);
+  return 1.1 - (d < 0 ? 0.09 : 0.15) * d * d;
+}
+
+const SEP = 1.64;
+/** A brow is heaviest by the nose and thins towards the temple. */
+const TAPER = [1.08, 1, 0.84];
+
+type Spot = { homeX: number; homeY: number; x: number; y: number; scale: number };
+
+export default function Eyes() {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const gl = canvas.getContext("webgl", { antialias: false, alpha: false });
+    if (!gl || !gl.getExtension("OES_standard_derivatives")) return;
+    const program = createProgram(gl);
+    if (!program) return;
+
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(
+      gl.ARRAY_BUFFER,
+      new Float32Array([-1, -1, 3, -1, -1, 3]),
+      gl.STATIC_DRAW,
+    );
+    const position = gl.getAttribLocation(program, "aPos");
+    gl.enableVertexAttribArray(position);
+    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+    const u = Object.fromEntries(
+      UNIFORMS.map((name) => [name, gl.getUniformLocation(program, name)]),
+    ) as Record<(typeof UNIFORMS)[number], WebGLUniformLocation | null>;
+
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const canHover = window.matchMedia("(hover: hover)").matches;
+
+    const links = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-brow]"),
+    );
+    let spots: Spot[] = [];
+    let closeUp = false;
+
+    let quality = Math.min(window.devicePixelRatio || 1, 2);
+    let width = 0;
+    let height = 0;
+    let unit = 1;
+    let centerX = 0;
+    let centerY = 0;
+
+    const resize = () => {
+      width = canvas.clientWidth;
+      height = canvas.clientHeight;
+      canvas.width = Math.round(width * quality);
+      canvas.height = Math.round(height * quality);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+
+      // Phones get one eye with the nose and mouth. Wider screens get the whole face.
+      closeUp = width / height < 0.8;
+      unit = closeUp
+        ? Math.min(width / 3.42, (height - 285) / 4.5)
+        : Math.min(width / 6.3, height * 0.225);
+      centerX = closeUp ? width / 2 - unit * 1.04 : width / 2;
+      centerY = closeUp ? unit * 1.62 + 24 : height * 0.365;
+
+      gl.uniform2f(u.uRes, canvas.width, canvas.height);
+      gl.uniform1f(u.uUnit, unit * quality);
+      gl.uniform2f(u.uCenter, centerX * quality, (height - centerY) * quality);
+      gl.uniform1f(u.uLine, Math.max(4.6, Math.min(6.4, unit / 38)) * quality);
+      gl.uniform1f(u.uFadeX, closeUp ? 3.6 : 3.25);
+      gl.uniform1f(u.uShade, closeUp ? 1 : 0);
+      measureLinks();
+    };
+
+    /** Sizes the words so that each row of three spans exactly one brow. */
+    const measureLinks = () => {
+      for (const link of links) link.style.transform = "";
+      const boxes = links.map((link) => link.getBoundingClientRect());
+      const texts = links.map((link, i) => {
+        const style = getComputedStyle(link.firstElementChild ?? link);
+        return boxes[i].width - parseFloat(style.paddingLeft) * 2;
+      });
+      const from = closeUp ? -2.2 : -1.02;
+      const to = closeUp ? 0.95 : 1.3;
+      const gap = 0.13;
+      spots = new Array(links.length);
+      for (const row of [0, 1]) {
+        // Listed from the nose outwards. Phones show one eye, so both rows stack on it.
+        const outwards = row === 0 && !closeUp ? [2, 1, 0] : [0, 1, 2];
+        const order = outwards.map((n) => row * 3 + n);
+        const total = order.reduce((sum, i, n) => sum + texts[i] * TAPER[n], 0);
+        const size = ((to - from - gap * 2) * unit) / total;
+        const side = row === 0 && !closeUp ? -1 : 1;
+        let edge = from;
+        order.forEach((i, n) => {
+          const scale = size * TAPER[n];
+          const span = (texts[i] * scale) / unit;
+          const x = edge + span / 2;
+          edge += span + gap;
+          spots[i] = {
+            homeX: boxes[i].left + boxes[i].width / 2,
+            homeY: boxes[i].top + boxes[i].height / 2,
+            x: side * (SEP + x),
+            y: browLine(x, closeUp) + (closeUp && row === 0 ? 0.34 : 0),
+            scale,
+          };
+        });
+      }
+    };
+
+    /** Rests the links on the brows; `docked` slides them into the bar. */
+    const placeLinks = (
+      gaze: { x: number; y: number },
+      raise: { left: number; right: number },
+      docked: number,
+    ) => {
+      const k = 1 - docked;
+      links.forEach((link, i) => {
+        if (k < 0.001) {
+          link.style.transform = "";
+          return;
+        }
+        const spot = spots[i];
+        const side = closeUp ? 1 : Math.sign(spot.x);
+        const local = spot.x * side - SEP;
+        const slope = (browLine(local + 0.02, closeUp) - browLine(local - 0.02, closeUp)) / 0.04;
+        const lift = (spot.x < 0 ? raise.left : raise.right) * 0.1;
+        const x = centerX + (spot.x + gaze.x * 0.045) * unit;
+        const y = centerY - (spot.y + lift + gaze.y * 0.028) * unit;
+        const turn = Math.atan(-slope * side);
+        link.style.transform = `translate(${(x - spot.homeX) * k}px, ${(y - spot.homeY) * k}px) rotate(${turn * k}rad) scale(${1 + (spot.scale - 1) * k})`;
+      });
+    };
+
+    const draw = (
+      time: number,
+      left: number,
+      right: number,
+      gaze: { x: number; y: number },
+      pupil: number,
+      brow: { left: number; right: number },
+    ) => {
+      gl.uniform1f(u.uTime, time / 1000);
+      gl.uniform2f(u.uOpen, left, right);
+      gl.uniform2f(u.uGaze, gaze.x, gaze.y);
+      gl.uniform1f(u.uPupil, pupil);
+      gl.uniform2f(u.uBrow, brow.left, brow.right);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    };
+
+    if (still) {
+      const drawStill = () => {
+        const rest = { x: 0, y: 0 };
+        const level = { left: 0, right: 0 };
+        placeLinks(rest, level, window.scrollY > 24 ? 1 : 0);
+        draw(0, 1, 1, rest, 0.3, level);
+      };
+      const observer = new ResizeObserver(() => {
+        resize();
+        drawStill();
+      });
+      observer.observe(canvas);
+      window.addEventListener("scroll", drawStill, { passive: true });
+      return () => {
+        observer.disconnect();
+        window.removeEventListener("scroll", drawStill);
+      };
+    }
+
+    const start = performance.now();
+    const gaze = { x: 0, y: 0 };
+    const target = { x: 0, y: 0 };
+    let base = 0;
+    let pupil = 1;
+    let pupilTarget = 0.3;
+    const brow = { left: 0, right: 0 };
+    const browTarget = { left: 0, right: 0 };
+    let docked = window.scrollY > 24 ? 1 : 0;
+    let lastInput = start;
+    let nextGlance = start + 2600;
+    let nextBlink = start + 4200;
+    let blinkLeft = -1e6;
+    let blinkRight = -1e6;
+    let frame = 0;
+    let previous = start;
+    let slowFrames = 0;
+
+    const onMove = (event: PointerEvent) => {
+      lastInput = performance.now();
+      if (event.pointerType === "touch") return;
+      const box = canvas.getBoundingClientRect();
+      const dx = (event.clientX - box.left - centerX) / (width * 0.5);
+      const dy = (centerY - (event.clientY - box.top)) / (height * 0.5);
+      target.x = Math.max(-1, Math.min(1, dx));
+      target.y = Math.max(-1, Math.min(0.9, dy));
+      const element = event.target as Element | null;
+      // Point at a brow and that brow lifts.
+      const onBrow = element?.closest?.("[data-brow]") ? 1 : 0;
+      browTarget.left = dx < 0 ? onBrow : 0;
+      browTarget.right = dx < 0 ? 0 : onBrow;
+      pupilTarget = element?.closest?.("a, button") ? 1 : 0.3;
+    };
+
+    // Press an eye and it winks. Press anywhere else in the hero and both blink.
+    const onDown = (event: PointerEvent) => {
+      const now = performance.now();
+      lastInput = now;
+      const box = canvas.getBoundingClientRect();
+      const y = event.clientY - box.top;
+      if (y < 0 || y > height || (event.target as Element).closest("a, button"))
+        return;
+      const x = (event.clientX - box.left - centerX) / unit;
+      const onEye = Math.abs(y - centerY) < unit * 0.6;
+      if (!onEye || x < 0) blinkLeft = now;
+      if (!onEye || x >= 0) blinkRight = now;
+    };
+    const onInput = () => {
+      lastInput = performance.now();
+    };
+
+    const tick = (now: number) => {
+      frame = requestAnimationFrame(tick);
+      const dt = Math.min(now - previous, 60);
+
+      // Drop resolution rather than frames on weak GPUs.
+      if (now - start > 1500 && now - previous < 200) {
+        slowFrames = now - previous > 26 ? slowFrames + 1 : Math.max(0, slowFrames - 1);
+        if (slowFrames > 40 && quality > 0.8) {
+          quality = Math.max(0.8, quality * 0.75);
+          slowFrames = 0;
+          resize();
+        }
+      }
+      previous = now;
+
+      const age = now - start;
+      const idle = now - lastInput;
+      const asleep = canHover && idle > SLEEP_AFTER_MS;
+
+      if ((!canHover || idle > 3500) && now > nextGlance) {
+        target.x = (Math.random() * 2 - 1) * 0.75;
+        target.y = (Math.random() * 2 - 1) * 0.4;
+        nextGlance = now + 1400 + Math.random() * 2400;
+      }
+      if (now > nextBlink) {
+        blinkLeft = blinkRight = now;
+        nextBlink = now + (Math.random() < 0.18 ? 380 : 2600 + Math.random() * 3600);
+      }
+
+      // Waking up: a crack of light, a relapse, then fully open.
+      let wake = 1;
+      if (age < 500) wake = 0;
+      else if (age < 1150) wake = 0.32;
+      else if (age < 1450) wake = 0.06;
+      if (asleep) wake = 0;
+      const scrolled = Math.min(1, Math.max(0, window.scrollY / (height * 0.62)));
+      const lids = wake * (1 - scrolled) * (1 + Math.min(0, target.y) * 0.16);
+
+      const ease = (ms: number) => 1 - Math.exp(-dt / ms);
+      base += (lids - base) * ease(asleep ? 900 : 130);
+      gaze.x += (target.x - gaze.x) * ease(95);
+      gaze.y += (target.y - gaze.y) * ease(95);
+      pupil += (pupilTarget - pupil) * ease(240);
+      brow.left += (browTarget.left - brow.left) * ease(120);
+      brow.right += (browTarget.right - brow.right) * ease(120);
+      docked += ((window.scrollY > 24 ? 1 : 0) - docked) * ease(120);
+      placeLinks(gaze, brow, docked);
+
+      draw(
+        now - start,
+        base * (1 - blinkAmount(now - blinkLeft)),
+        base * (1 - blinkAmount(now - blinkRight)),
+        gaze,
+        pupil,
+        brow,
+      );
+    };
+
+    resize();
+    const sizes = new ResizeObserver(resize);
+    sizes.observe(canvas);
+    const visibility = new IntersectionObserver(([entry]) => {
+      cancelAnimationFrame(frame);
+      if (entry.isIntersecting) {
+        previous = performance.now();
+        frame = requestAnimationFrame(tick);
+      } else {
+        docked = 1;
+        placeLinks(gaze, brow, 1);
+      }
+    });
+    visibility.observe(canvas);
+    window.addEventListener("pointermove", onMove, { passive: true });
+    window.addEventListener("pointerdown", onDown, { passive: true });
+    window.addEventListener("scroll", onInput, { passive: true });
+    window.addEventListener("keydown", onInput);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      for (const link of links) link.style.transform = "";
+      sizes.disconnect();
+      visibility.disconnect();
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("scroll", onInput);
+      window.removeEventListener("keydown", onInput);
+    };
+  }, []);
+
+  return <canvas ref={canvasRef} className="eyes" aria-hidden="true" />;
+}
