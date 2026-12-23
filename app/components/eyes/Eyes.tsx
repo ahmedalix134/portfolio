@@ -13,7 +13,7 @@ const UNIFORMS = [
   "uGaze",
   "uPupil",
   "uBrow",
-  "uShade",
+  "uStacked",
   "uTilt",
   "uDawn",
   "uFadeX",
@@ -67,10 +67,13 @@ function blinkAmount(t: number) {
 }
 
 /** Height of the brow above the eye. Kept in step with browLine in shader.ts. */
-function browLine(x: number, closeUp: boolean) {
-  const d = (x - 0.25) * (closeUp ? 0.55 : 1);
+function browLine(x: number) {
+  const d = x - 0.25;
   return 1.1 - (d < 0 ? 0.09 : 0.15) * d * d;
 }
+
+/** When the hero text stacks under the face. Kept in step with globals.css. */
+const STACKED = "(max-aspect-ratio: 4/5), (max-width: 500px)";
 
 const SEP = 1.64;
 /** A brow is heaviest by the nose and thins towards the temple. */
@@ -113,7 +116,9 @@ export default function Eyes() {
       document.querySelectorAll<HTMLElement>("[data-brow]"),
     );
     let spots: Spot[] = [];
-    let closeUp = false;
+    const text = canvas.parentElement?.querySelector<HTMLElement>(".hero-text");
+    const stackedQuery = window.matchMedia(STACKED);
+    let stacked = false;
 
     let quality = Math.min(window.devicePixelRatio || 1, 2);
     let width = 0;
@@ -129,20 +134,22 @@ export default function Eyes() {
       canvas.height = Math.round(height * quality);
       gl.viewport(0, 0, canvas.width, canvas.height);
 
-      // Phones get one eye with the nose and mouth. Wider screens get the whole face.
-      closeUp = width / height < 0.8;
-      unit = closeUp
-        ? Math.min(width / 3.42, (height - 285) / 4.5)
+      // The whole face always shows. On phones it fills the room above the text,
+      // from 1.6 units over the eyes to the chin 3.7 units below them.
+      stacked = stackedQuery.matches;
+      const room = stacked ? (text?.offsetTop ?? height - 285) : height;
+      unit = stacked
+        ? Math.min(width / 6.3, room / 5.3)
         : Math.min(width / 6.3, height * 0.225);
-      centerX = closeUp ? width / 2 - unit * 1.04 : width / 2;
-      centerY = closeUp ? unit * 1.62 + 24 : height * 0.365;
+      centerX = width / 2;
+      centerY = stacked ? (room - unit * 5.3) / 2 + unit * 1.6 : height * 0.365;
 
       gl.uniform2f(u.uRes, canvas.width, canvas.height);
       gl.uniform1f(u.uUnit, unit * quality);
       gl.uniform2f(u.uCenter, centerX * quality, (height - centerY) * quality);
-      gl.uniform1f(u.uLine, Math.max(4.6, Math.min(6.4, unit / 38)) * quality);
-      gl.uniform1f(u.uFadeX, closeUp ? 3.6 : 3.25);
-      gl.uniform1f(u.uShade, closeUp ? 1 : 0);
+      gl.uniform1f(u.uLine, Math.max(stacked ? 3.2 : 4.6, Math.min(6.4, unit / 38)) * quality);
+      gl.uniform1f(u.uFadeX, 3.25);
+      gl.uniform1f(u.uStacked, stacked ? 1 : 0);
       measureLinks();
     };
 
@@ -154,17 +161,18 @@ export default function Eyes() {
         const style = getComputedStyle(link.firstElementChild ?? link);
         return boxes[i].width - parseFloat(style.paddingLeft) * 2;
       });
-      const from = closeUp ? -2.2 : -1.02;
-      const to = closeUp ? 0.95 : 1.3;
+      // Small faces get longer brows, which keeps the words readable.
+      const from = stacked ? -1.3 : -1.02;
+      const to = stacked ? 1.35 : 1.3;
       const gap = 0.13;
       spots = new Array(links.length);
       for (const row of [0, 1]) {
-        // Listed from the nose outwards. Phones show one eye, so both rows stack on it.
-        const outwards = row === 0 && !closeUp ? [2, 1, 0] : [0, 1, 2];
+        // Listed from the nose outwards.
+        const outwards = row === 0 ? [2, 1, 0] : [0, 1, 2];
         const order = outwards.map((n) => row * 3 + n);
         const total = order.reduce((sum, i, n) => sum + texts[i] * TAPER[n], 0);
         const size = ((to - from - gap * 2) * unit) / total;
-        const side = row === 0 && !closeUp ? -1 : 1;
+        const side = row === 0 ? -1 : 1;
         let edge = from;
         order.forEach((i, n) => {
           const scale = size * TAPER[n];
@@ -175,7 +183,7 @@ export default function Eyes() {
             homeX: boxes[i].left + boxes[i].width / 2,
             homeY: boxes[i].top + boxes[i].height / 2,
             x: side * (SEP + x),
-            y: browLine(x, closeUp) + (closeUp && row === 0 ? 0.34 : 0),
+            y: browLine(x),
             scale,
           };
         });
@@ -195,9 +203,9 @@ export default function Eyes() {
           return;
         }
         const spot = spots[i];
-        const side = closeUp ? 1 : Math.sign(spot.x);
+        const side = Math.sign(spot.x);
         const local = spot.x * side - SEP;
-        const slope = (browLine(local + 0.02, closeUp) - browLine(local - 0.02, closeUp)) / 0.04;
+        const slope = (browLine(local + 0.02) - browLine(local - 0.02)) / 0.04;
         const lift = (spot.x < 0 ? raise.left : raise.right) * 0.1;
         const x = centerX + (spot.x + gaze.x * 0.045) * unit;
         const y = centerY - (spot.y + lift + gaze.y * 0.028) * unit;
@@ -240,6 +248,7 @@ export default function Eyes() {
         drawStill();
       });
       observer.observe(canvas);
+      if (text) observer.observe(text);
       window.addEventListener("scroll", drawStill, { passive: true });
       return () => {
         observer.disconnect();
@@ -373,6 +382,7 @@ export default function Eyes() {
     resize();
     const sizes = new ResizeObserver(resize);
     sizes.observe(canvas);
+    if (text) sizes.observe(text);
     const visibility = new IntersectionObserver(([entry]) => {
       cancelAnimationFrame(frame);
       if (entry.isIntersecting) {

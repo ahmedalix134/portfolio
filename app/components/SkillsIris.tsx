@@ -140,7 +140,7 @@ export default function SkillsIris() {
 
     const tick = (now: number) => {
       frame = requestAnimationFrame(tick);
-      const dt = Math.min(now - previous, 60);
+      const dt = Math.max(0, Math.min(now - previous, 60));
       previous = now;
       time += dt / 1000;
       const ease = (ms: number) => 1 - Math.exp(-dt / ms);

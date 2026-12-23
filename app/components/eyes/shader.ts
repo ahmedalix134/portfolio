@@ -23,7 +23,7 @@ uniform vec2 uOpen;
 uniform vec2 uGaze;
 uniform float uPupil;
 uniform vec2 uBrow;
-uniform float uShade;
+uniform float uStacked;
 uniform float uTilt;
 uniform float uDawn;
 uniform float uFadeX;
@@ -51,7 +51,7 @@ float lowerLid(float x, float o) {
 }
 // Kept in step with browLine in Eyes.tsx, which sets the links along it.
 float browLine(float x) {
-  float d = (x - 0.25) * (1.0 - 0.45 * uShade);
+  float d = x - 0.25;
   return 1.10 - (d < 0.0 ? 0.09 : 0.15) * d * d;
 }
 
@@ -192,8 +192,8 @@ void main() {
              * smoothstep(1.62, 1.05, p.y)
 ;
   float lifted = mix(uBrow.x, uBrow.y, smoothstep(-0.4, 0.4, p.x)) * 0.10;
-  float by = (p.y - browLine(e.x) - lifted - uShade * 0.17) / (0.15 + 0.17 * uShade);
-  float shade = exp(-by * by * by * by) * smoothstep(-1.45 - 2.0 * uShade, -0.95 - 2.0 * uShade, e.x) * smoothstep(1.65, 1.2, e.x);
+  float by = (p.y - browLine(e.x) - lifted) / (0.15 + 0.03 * uStacked);
+  float shade = exp(-by * by * by * by) * smoothstep(-1.45, -0.95, e.x) * smoothstep(1.65, 1.2, e.x);
   float tone = lit * fade * (1.0 - 0.80 * shade);
   // Hollows and lips
   tone += low * fade * (0.10 + 0.20 * smoothstep(0.0, 1.3, outline));
@@ -210,8 +210,8 @@ void main() {
   tone *= 1.0 - 0.94 * exp(-pow(m / 0.026, 2.0)) * smoothstep(1.16, 1.0, ax);
   // The upper lid sits in the shade of the brow.
   tone *= 1.0 - 0.34 * smoothstep(0.31, 0.24, e.y - yu) * smoothstep(0.0, 0.03, e.y - yu) * smoothstep(1.15, 0.8, abs(e.x));
-  // The jaw turns into shade where the name and the text lie over it.
-  float under = mix(smoothstep(-1.35, -1.85, p.y) * smoothstep(1.05, 1.55, ax), smoothstep(-2.75, -3.2, p.y), uShade);
+  // The jaw turns into shade where the name and the text lie over it on wide screens.
+  float under = (1.0 - uStacked) * smoothstep(-1.35, -1.85, p.y) * smoothstep(1.05, 1.55, ax);
   tone = mix(tone, min(tone, 0.20 + 0.22 * tone), under);
   float ink = engrave(v * uUnit / uLine, tone * 0.86);
   // A second, slanted cut only where the light is strongest.
