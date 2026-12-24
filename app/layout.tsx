@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Anybody, Hanken_Grotesk } from "next/font/google";
+import { slogan } from "./content";
 import "./globals.css";
 
 const display = Anybody({
@@ -22,9 +23,10 @@ export const metadata: Metadata = {
   metadataBase: new URL("https://ahmed-ali-portfolio-nine.vercel.app"),
   title: "Ahmed Ali, Front-End Developer (React.js, Next.js)",
   description,
+  alternates: { canonical: "/" },
   openGraph: {
-    title: "Ahmed Ali, Front-End Developer",
-    description,
+    title: "Ahmed Ali, Front-End Developer (React.js, Next.js)",
+    description: slogan.join(" "),
     url: "/",
     type: "website",
   },

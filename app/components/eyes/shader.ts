@@ -27,6 +27,8 @@ uniform float uStacked;
 uniform float uTilt;
 uniform float uDawn;
 uniform float uFadeX;
+uniform sampler2D uWords;
+uniform float uCut;
 
 // Distance from the nose to the middle of each eye.
 const float SEP = 1.64;
@@ -111,6 +113,19 @@ float height(vec2 p, float o) {
   return h;
 }
 
+// The words cut into the cheeks, one on each side of the nose. They lie on the
+// surface: along the engraved lines, and narrower where the face turns away.
+// Red is the letter, green its sloping edge, blue the skin around it.
+vec3 word(vec2 p, float h) {
+  float across = 4.2 * asin(min(abs(p.x) / 4.2, 1.0)) - 1.97;
+  vec2 q = vec2(sign(p.x) * across, (p.y - 0.42 * h + 0.90) * 4.0) / (1.0 + 0.18 * uStacked);
+  vec2 uv = vec2(0.5 + 0.5 * q.x, (p.x < 0.0 ? 0.75 : 0.25) + 0.25 * q.y);
+  float inside = smoothstep(1.0, 0.94, abs(q.x)) * smoothstep(1.0, 0.8, abs(q.y));
+  // Cut from the first letter to the last.
+  float cut = smoothstep(0.0, 0.5, uCut * 1.5 - 0.5 - 0.5 * q.x);
+  return texture2D(uWords, uv).rgb * inside * cut;
+}
+
 // Bows the whole head about the neck. Finds the point of the upright face that
 // lands on screen position s once the head is turned down by uTilt.
 vec2 bow(vec2 s, float o) {
@@ -172,6 +187,15 @@ void main() {
   vec3 L = normalize(vec3(-0.42 + uGaze.x * 0.55, 0.52 + uGaze.y * 0.35, 0.72));
   float lit = pow(clamp(dot(n, L), 0.0, 1.0), 1.7);
 
+  // The letters sink into the lit cheek and stand out of the shaded one.
+  float sunk = step(p.x, 0.0);
+  vec3 cut = word(p, h0);
+  float relief = mix(0.030, -0.030, sunk);
+  float wx = hx + relief * (word(p + vec2(s, 0.0), h0 + hx).g - cut.g);
+  float wy = hy + relief * (word(p + vec2(0.0, s), h0 + hy).g - cut.g);
+  vec3 wn = normalize(vec3(-wx, -wy, s * 0.62));
+  float edge = pow(clamp(dot(wn, L), 0.0, 1.0), 1.7) - lit;
+
   // Lines follow the lids close to the eye and straighten further out.
   float bell = exp(-1.5 * e.x * e.x);
   float du = max(e.y - yu, 0.0);
@@ -211,12 +235,23 @@ void main() {
   // The upper lid sits in the shade of the brow.
   tone *= 1.0 - 0.34 * smoothstep(0.31, 0.24, e.y - yu) * smoothstep(0.0, 0.03, e.y - yu) * smoothstep(1.15, 0.8, abs(e.x));
   // The jaw turns into shade where the name and the text lie over it on wide screens.
-  float under = (1.0 - uStacked) * smoothstep(-1.35, -1.85, p.y) * smoothstep(1.05, 1.55, ax);
+  // It starts closer to the nose on the right, where the slogan reaches further in.
+  float reachIn = 0.3 * step(0.0, p.x);
+  float under = (1.0 - uStacked) * smoothstep(-1.15, -1.6, p.y) * smoothstep(1.05 - reachIn, 1.55 - 1.4 * reachIn, ax);
   tone = mix(tone, min(tone, 0.20 + 0.22 * tone), under);
+  // Settle the skin around a word, so that each letter has the same contrast.
+  tone = mix(tone, mix(min(tone, 0.17), max(tone, 0.68), sunk), smoothstep(0.0, 0.42, cut.b) * fade);
+  tone = clamp(tone + edge * 0.9 * fade * (1.0 - cut.r), 0.0, 1.1);
   float ink = engrave(v * uUnit / uLine, tone * 0.86);
   // A second, slanted cut only where the light is strongest.
   ink = max(ink, 0.55 * engrave((v + p.x * 0.55) * uUnit / uLine, (tone - 0.62) * 0.7));
   vec3 col = GROUND + mix(LINE_LO, LINE_HI, smoothstep(0.1, 0.85, tone)) * ink;
+  // Inside the letters the lines run on, half a step lower.
+  float face = clamp(mix(0.95, 0.13, sunk) + edge * 0.6, 0.0, 1.0) * fade;
+  float inlay = engrave(v * uUnit / uLine + 0.5, face * 0.9);
+  // On small faces a letter is only a few lines tall, so it is filled in.
+  inlay = mix(inlay, (1.0 - sunk) * fade, 0.8 * smoothstep(34.0, 20.0, uUnit / uLine));
+  col = mix(col, GROUND + mix(LINE_LO, LINE_HI, smoothstep(0.1, 0.85, face)) * inlay, cut.r);
 
   // Eye opening
   float px = 1.0 / uUnit;

@@ -9,8 +9,10 @@ import StoresDemo from "./components/StoresDemo";
 import Eyes from "./components/eyes/Eyes";
 import {
   experience,
+  personalProject,
   profile,
   projects,
+  slogan,
   storesDashboard,
   summary,
 } from "./content";
@@ -34,9 +36,13 @@ export default function Home() {
               ))}
             </h1>
             <div className="hero-side">
+              <p className="slogan">
+                {slogan[0]} <span>{slogan[1]}</span>
+              </p>
+              {/* The face carries the second half: see WORDS in Eyes.tsx. */}
               <p>
-                Front-end developer in Cairo. I build interfaces that look back,
-                with React.js and Next.js.
+                Front-end developer
+                <span className="stack">, working with React.js and Next.js</span>
               </p>
               <div className="actions">
                 <a className="button" href="#work">
@@ -68,14 +74,6 @@ export default function Home() {
                     <li key={point}>{point}</li>
                   ))}
                 </ul>
-                <div>
-                  <h4>Practical experience gained</h4>
-                  <ul className="points">
-                    {experience.gained.map((item) => (
-                      <li key={item}>{item}</li>
-                    ))}
-                  </ul>
-                </div>
               </div>
             </div>
           </div>
@@ -84,23 +82,6 @@ export default function Home() {
         <section className="work" id="work">
           <div className="wrap">
             <h2>Freelance projects</h2>
-            <article className="project">
-              <StoresDemo />
-              <div className="project-text">
-                <h3>{storesDashboard.name}</h3>
-                <p className="kind">{storesDashboard.kind}</p>
-                <ul className="points">
-                  {storesDashboard.points.map((point) => (
-                    <li key={point}>{point}</li>
-                  ))}
-                </ul>
-                <p className="kind">{storesDashboard.technologies}</p>
-                <p className="kind">
-                  The panel is a small sketch of the language switch, not the
-                  client&rsquo;s own screens. Try it.
-                </p>
-              </div>
-            </article>
             {projects.map((project) => (
               <article className="project" key={project.name}>
                 <a
@@ -122,6 +103,7 @@ export default function Home() {
                 <div className="project-text">
                   <h3>{project.name}</h3>
                   <p className="kind">{project.kind}</p>
+                  <p className="tech">{project.technologies}</p>
                   <ul className="points">
                     {project.points.map((point) => (
                       <li key={point}>{point}</li>
@@ -133,6 +115,38 @@ export default function Home() {
                 </div>
               </article>
             ))}
+            <article className="project">
+              <StoresDemo />
+              <div className="project-text">
+                <h3>{storesDashboard.name}</h3>
+                <p className="kind">{storesDashboard.kind}</p>
+                <p className="tech">{storesDashboard.technologies}</p>
+                <ul className="points">
+                  {storesDashboard.points.map((point) => (
+                    <li key={point}>{point}</li>
+                  ))}
+                </ul>
+                <p className="kind">
+                  The panel is a small sketch of the language switch, not the
+                  client&rsquo;s own screens. Try it.
+                </p>
+              </div>
+            </article>
+            <div className="split personal">
+              <h2>Personal project</h2>
+              <article className="project-text">
+                <h3>{personalProject.name}</h3>
+                <p className="tech">{personalProject.technologies}</p>
+                <ul className="points">
+                  {personalProject.points.map((point) => (
+                    <li key={point}>{point}</li>
+                  ))}
+                </ul>
+                <a className="link" href={personalProject.url} target="_blank" rel="noopener">
+                  Read the code on GitHub
+                </a>
+              </article>
+            </div>
           </div>
         </section>
 
@@ -184,6 +198,18 @@ export default function Home() {
                     <strong>Email</strong>
                     <span>{profile.email}</span>
                   </a>
+                </li>
+                <li>
+                  <a href={`tel:${profile.phone.replaceAll(" ", "")}`}>
+                    <strong>Phone</strong>
+                    <span>{profile.phone}</span>
+                  </a>
+                </li>
+                <li>
+                  <div>
+                    <strong>Location</strong>
+                    <span>{profile.location}</span>
+                  </div>
                 </li>
                 <li>
                   <a href={profile.linkedin} target="_blank" rel="noopener">

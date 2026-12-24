@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fragmentShader, vertexShader } from "./shader";
 
 const UNIFORMS = [
@@ -17,6 +17,7 @@ const UNIFORMS = [
   "uTilt",
   "uDawn",
   "uFadeX",
+  "uCut",
 ] as const;
 
 const SLEEP_AFTER_MS = 14000;
@@ -40,6 +41,63 @@ function createProgram(gl: WebGLRenderingContext) {
   }
   gl.linkProgram(program);
   return gl.getProgramParameter(program, gl.LINK_STATUS) ? program : null;
+}
+
+/** Cut into the cheeks, left and right. The hero text says the same in HTML. */
+const WORDS = ["React.js", "Next.js"];
+/** How far below the eyes the words reach. */
+const WORDS_END = 1.08;
+
+/**
+ * Draws the words into a texture, one above the other: the letters in red, their
+ * sloping edge in green and a wide glow for the skin around them in blue.
+ */
+async function loadWords(gl: WebGLRenderingContext, family: string) {
+  const font = (size: number) => `800 ${size}px ${family}`;
+  await document.fonts.load(font(200), WORDS.join(""));
+  const canvas = document.createElement("canvas");
+  const width = (canvas.width = 1024);
+  const row = 256;
+  canvas.height = row * WORDS.length;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return false;
+
+  const setFont = (size: number) => {
+    ctx.font = font(size);
+    ctx.fontStretch = "expanded";
+  };
+  setFont(200);
+  const widest = Math.max(...WORDS.map((word) => ctx.measureText(word).width));
+  setFont((200 * width * 0.9) / widest);
+  ctx.textAlign = "center";
+  ctx.fillRect(0, 0, width, canvas.height);
+  ctx.globalCompositeOperation = "lighter";
+  WORDS.forEach((word, i) => {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, i * row, width, row);
+    ctx.clip();
+    const y = i * row + row * 0.72;
+    ctx.fillStyle = "#f00";
+    ctx.fillText(word, width / 2, y);
+    // Only the shadow of these lands on the canvas, which makes it a blur.
+    ctx.shadowOffsetX = width * 2;
+    for (const [color, blur] of [["#0f0", 12], ["#00f", 90]] as const) {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = blur;
+      ctx.fillText(word, width / 2 - width * 2, y);
+    }
+    ctx.restore();
+  });
+
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, canvas);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return true;
 }
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
@@ -83,6 +141,8 @@ type Spot = { homeX: number; homeY: number; x: number; y: number; scale: number 
 
 export default function Eyes() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  // Counts how often the browser took the GPU away and gave it back.
+  const [restored, setRestored] = useState(0);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -119,6 +179,9 @@ export default function Eyes() {
     const text = canvas.parentElement?.querySelector<HTMLElement>(".hero-text");
     const stackedQuery = window.matchMedia(STACKED);
     let stacked = false;
+    const root = document.documentElement;
+    let wordsReady = false;
+    let disposed = false;
 
     let quality = Math.min(window.devicePixelRatio || 1, 2);
     let width = 0;
@@ -137,12 +200,20 @@ export default function Eyes() {
       // The whole face always shows. On phones it fills the room above the text,
       // from 1.6 units over the eyes to the chin 3.7 units below them.
       stacked = stackedQuery.matches;
+      root.toggleAttribute("data-engraved", wordsReady);
       const room = stacked ? (text?.offsetTop ?? height - 285) : height;
       unit = stacked
         ? Math.min(width / 6.3, room / 5.3)
         : Math.min(width / 6.3, height * 0.225);
       centerX = width / 2;
       centerY = stacked ? (room - unit * 5.3) / 2 + unit * 1.6 : height * 0.365;
+
+      // Where the text would lie over the words, it spells them out instead.
+      const side = text?.querySelector(".hero-side");
+      if (side && !stacked) {
+        const top = side.getBoundingClientRect().top - canvas.getBoundingClientRect().top;
+        if (top < centerY + unit * WORDS_END) root.removeAttribute("data-engraved");
+      }
 
       gl.uniform2f(u.uRes, canvas.width, canvas.height);
       gl.uniform1f(u.uUnit, unit * quality);
@@ -234,6 +305,35 @@ export default function Eyes() {
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     };
 
+    const cutWords = (amount: number) =>
+      gl.uniform1f(u.uCut, root.hasAttribute("data-engraved") ? amount : 0);
+    const family = getComputedStyle(text?.querySelector("h1") ?? canvas).fontFamily;
+    const words = loadWords(gl, family).then(
+      (ready) => {
+        if (disposed || gl.isContextLost()) return;
+        wordsReady = ready;
+        resize();
+      },
+      () => {},
+    );
+
+    // Without a GPU the face is gone, so the text spells the words out until the
+    // browser hands it back and everything is set up again.
+    const onLost = (event: Event) => {
+      event.preventDefault();
+      wordsReady = false;
+      root.removeAttribute("data-engraved");
+    };
+    const onRestored = () => setRestored((count) => count + 1);
+    canvas.addEventListener("webglcontextlost", onLost);
+    canvas.addEventListener("webglcontextrestored", onRestored);
+    const release = () => {
+      disposed = true;
+      root.removeAttribute("data-engraved");
+      canvas.removeEventListener("webglcontextlost", onLost);
+      canvas.removeEventListener("webglcontextrestored", onRestored);
+    };
+
     pose(0, 1);
     if (still) {
       revealText("now");
@@ -241,6 +341,7 @@ export default function Eyes() {
         const rest = { x: 0, y: 0 };
         const level = { left: 0, right: 0 };
         placeLinks(rest, level, window.scrollY > 24 ? 1 : 0);
+        cutWords(1);
         draw(0, 1, 1, rest, 0.3, level);
       };
       const observer = new ResizeObserver(() => {
@@ -250,7 +351,9 @@ export default function Eyes() {
       observer.observe(canvas);
       if (text) observer.observe(text);
       window.addEventListener("scroll", drawStill, { passive: true });
+      words.then(() => !disposed && drawStill());
       return () => {
+        release();
         observer.disconnect();
         window.removeEventListener("scroll", drawStill);
       };
@@ -258,7 +361,7 @@ export default function Eyes() {
 
     const start = performance.now();
     // The opening plays only at the top of the page, and any input hurries it.
-    let intro = window.scrollY > 24 ? INTRO.end : 0;
+    let intro = window.scrollY > 24 || root.dataset.awake ? INTRO.end : 0;
     let introRate = 1;
     const gaze = { x: 0, y: intro === 0 ? -0.7 : 0 };
     const target = { x: 0, y: 0 };
@@ -268,6 +371,7 @@ export default function Eyes() {
     const brow = { left: 0, right: 0 };
     const browTarget = { left: 0, right: 0 };
     let docked = window.scrollY > 24 ? 1 : 0;
+    let cut = 0;
     let lastInput = start;
     let nextGlance = start + INTRO.end + 2600;
     let nextBlink = start + INTRO.end + 1800;
@@ -336,6 +440,8 @@ export default function Eyes() {
       }
       const opening = intro < INTRO.words;
       if (!opening) revealText(window.scrollY > 24 ? "now" : "play");
+      if (!opening && wordsReady) cut = Math.min(1, cut + dt / 2200);
+      cutWords(smooth(cut));
       const idle = now - lastInput;
       const asleep = canHover && idle > SLEEP_AFTER_MS;
 
@@ -404,6 +510,7 @@ export default function Eyes() {
     window.addEventListener("keydown", onInput);
 
     return () => {
+      release();
       cancelAnimationFrame(frame);
       for (const link of links) link.style.transform = "";
       sizes.disconnect();
@@ -413,7 +520,7 @@ export default function Eyes() {
       window.removeEventListener("scroll", onInput);
       window.removeEventListener("keydown", onInput);
     };
-  }, []);
+  }, [restored]);
 
   return <canvas ref={canvasRef} className="eyes" aria-hidden="true" />;
 }
